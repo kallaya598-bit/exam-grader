@@ -1585,22 +1585,38 @@ function subjectMsg(msg,isErr) {
 }
 
 // ============ OMR LAYOUT — shared by print & read ============
-function omrLayout(numQ, choicesCount = DEFAULT_CHOICES) {
+// version 2 = ใบวงเล็ก (ใบที่พิมพ์ตอนนี้) · version 1 = ใบเก่า (ยังอ่านได้)
+// ใบ v2 มีแถบดำเล็กที่กึ่งกลางล่าง ตัวอ่านใช้แยกใบใหม่/ใบเก่าเอง
+const SHEET_VERSION = 2;
+const VMARK = { x:400, y:1086, w:48, h:16 };
+const BUBBLE_R_V2 = 8.6;   // ≈ เส้นผ่านศูนย์กลาง 4 มม. บน A4
+const GROUP_SIZE = 5, GROUP_GAP = 14;
+
+function omrLayout(numQ, choicesCount = DEFAULT_CHOICES, version = SHEET_VERSION) {
   const n=Math.min(Math.max(numQ,1),60);
   const choices=choicesForCount(choicesCount);
   const cols=n<=16?1:n<=38?2:3;
   const rowsPerCol=Math.ceil(n/cols);
   const areaTop=282, areaBottom=1058, areaLeft=82, areaRight=718;
   const colW=(areaRight-areaLeft)/cols;
-  const rowH=(areaBottom-areaTop)/rowsPerCol;
-  const R=Math.max(6,Math.min(12,rowH*0.285));
-  const bubbles=[],cells=[];
+  const v2=version===2;
+  const gaps=v2?Math.floor((rowsPerCol-1)/GROUP_SIZE):0;
+  const areaH=areaBottom-areaTop-gaps*GROUP_GAP;
+  const rowH=v2?Math.min(40,areaH/rowsPerCol):areaH/rowsPerCol;
+  const R=v2?BUBBLE_R_V2:Math.max(6,Math.min(12,rowH*0.285));
+  const bubbles=[],cells=[],lines=[];
   for(let i=0;i<n;i++){
     const c=Math.floor(i/rowsPerCol), r=i%rowsPerCol;
     const x0=areaLeft+c*colW;
-    const y=areaTop+r*rowH+rowH/2;
-    const numX=x0+20, optStart=x0+52;
-    const step=(colW-72)/choices.length;
+    const y=areaTop+r*rowH+rowH/2+(v2?Math.floor(r/GROUP_SIZE)*GROUP_GAP:0);
+    let numX=x0+20, optStart=x0+52, step=(colW-72)/choices.length;
+    if(v2){   // ตัวเลือกชิดกัน จัดกึ่งกลางคอลัมน์
+      step=choices.length===5?32:34;
+      const left=x0+(colW-(34+step*choices.length))/2;
+      numX=left+22; optStart=left+34;
+      if(r%GROUP_SIZE===GROUP_SIZE-1 && r<rowsPerCol-1 && i<n-1)
+        lines.push({x1:x0+14,x2:x0+colW-14,y:y+rowH/2+GROUP_GAP/2});
+    }
     const opts=[];
     for(let k=0;k<choices.length;k++){
       const cx=optStart+step*(k+0.5);
@@ -1609,7 +1625,7 @@ function omrLayout(numQ, choicesCount = DEFAULT_CHOICES) {
     }
     cells.push({q:i+1,numX,numY:y,opts});
   }
-  return{n,cols,R,bubbles,cells,srcQuad:[[MK.tl.x,MK.tl.y],[MK.tr.x,MK.tr.y],[MK.br.x,MK.br.y],[MK.bl.x,MK.bl.y]]};
+  return{n,cols,R,version,bubbles,cells,lines,srcQuad:[[MK.tl.x,MK.tl.y],[MK.tr.x,MK.tr.y],[MK.br.x,MK.br.y],[MK.bl.x,MK.bl.y]]};
 }
 
 // ============ PRINT SHEET (SVG) — compact centered ============
@@ -1630,11 +1646,14 @@ function buildSheetSVG() {
     svg+=`<rect x="${m.x-hf}" y="${m.y-hf}" width="${MK.size}" height="${MK.size}" fill="#000"/>`;
   });
 
+  // === แถบบอกรุ่นใบ (ไม่ใช่จัตุรัส ตัวหาจุดมุมจึงไม่หยิบไปใช้) ===
+  svg+=`<rect x="${VMARK.x-VMARK.w/2}" y="${VMARK.y-VMARK.h/2}" width="${VMARK.w}" height="${VMARK.h}" fill="#000"/>`;
+
   // === กล่อง Header (80,78)→(720,228) ===
   svg+=`<rect x="82" y="78" width="636" height="150" rx="3" fill="none" stroke="#000" stroke-width="1.5"/>`;
 
   // ตัวอย่างระบายผิด/ถูก (มุมขวาบนของกล่อง)
-  const wx=686,wy=84;
+  const wx=664,wy=84;
   svg+=`<text x="${wx}" y="${wy+10}" font-size="8" fill="#555">ผิด</text>`;
   svg+=`<text x="${wx+32}" y="${wy+10}" font-size="8" fill="#555">ถูก</text>`;
   // ผิด: ระบายนอกวง, เช็ค, ครึ่งวง
@@ -1669,13 +1688,15 @@ function buildSheetSVG() {
   svg+=`<line x1="82" y1="${FY+26}" x2="718" y2="${FY+26}" stroke="#000" stroke-width="0.7"/>`;
   svg+=`<text x="${CX}" y="${FY+40}" text-anchor="middle" font-size="11" fill="#555">ระบายวงให้เต็มและเข้ม เลือกข้อละ 1 ตัวเลือก  •  ถ่ายรูปให้เห็นจุดดำครบทั้ง 4 มุม</text>`;
 
-  // === วงคำตอบ — compact centered ===
-  const fSize=Math.max(9,Math.min(14,L.R*1.15));
-  const lSize=Math.max(8,Math.min(11,L.R*0.88));
+  // === วงคำตอบ — วงเล็ก เว้นกลุ่มทุก 5 ข้อ ===
+  const fSize=14, lSize=11.5;
+  L.lines.forEach(l=>{
+    svg+=`<line x1="${l.x1}" y1="${l.y}" x2="${l.x2}" y2="${l.y}" stroke="#aaa" stroke-width="0.8"/>`;
+  });
   L.cells.forEach(cell=>{
     svg+=`<text x="${cell.numX}" y="${cell.numY+4}" text-anchor="end" font-size="${fSize}" font-weight="700" fill="#000">${cell.q}.</text>`;
     cell.opts.forEach(o=>{
-      svg+=`<text x="${o.x-L.R-5}" y="${o.y+4}" text-anchor="end" font-size="${lSize}" fill="#444">${o.label}</text>`;
+      svg+=`<text x="${o.x-L.R-4}" y="${o.y+4}" text-anchor="end" font-size="${lSize}" fill="#444">${o.label}</text>`;
       svg+=`<circle cx="${o.x}" cy="${o.y}" r="${L.R}" fill="#fff" stroke="#000" stroke-width="1.2"/>`;
     });
   });
@@ -1883,6 +1904,14 @@ function sampleBubble(gray,w,h,cx,cy,r){
   return cnt?sum/cnt:255;
 }
 
+// ใบ v2 มีแถบดำที่กึ่งกลางล่าง: ทุกจุดบนแถบต้องมืดกว่ากระดาษข้างๆ ชัดเจน
+function detectSheetVersion(gray,w,h,Hm){
+  const at=(x,y)=>{const[px,py]=applyH(Hm,x,y);return sampleMean(gray,w,h,px,py,3);};
+  const paper=(at(VMARK.x-60,VMARK.y)+at(VMARK.x+60,VMARK.y))/2;
+  const bar=Math.max(at(VMARK.x-14,VMARK.y),at(VMARK.x,VMARK.y),at(VMARK.x+14,VMARK.y));
+  return bar<paper*0.65?2:1;
+}
+
 function runOMR(img,numQ,manualQuad,choicesCount=DEFAULT_CHOICES){
   const{gray,w,h}=omrToGray(img);
   // 1. หาจุดดำ 4 มุม
@@ -1897,9 +1926,10 @@ function runOMR(img,numQ,manualQuad,choicesCount=DEFAULT_CHOICES){
   }
   // 2. คำนวณ homography (canonical SVG → ภาพถ่าย)
   const choices=choicesForCount(choicesCount);
-  const L=omrLayout(numQ,choices.length);
-  const Hm=solveHomography(L.srcQuad,markers);
+  const Hm=solveHomography(omrLayout(numQ,choices.length).srcQuad,markers);
   if(!Hm)return{ok:false,reason:'คำนวณตำแหน่งไม่สำเร็จ ลองถ่ายใหม่ให้ตรงขึ้น'};
+  const version=detectSheetVersion(gray,w,h,Hm);
+  const L=omrLayout(numQ,choices.length,version);
   // 3. หาสเกลรัศมีฟองในภาพจริง
   const dPhoto=Math.hypot(markers[1][0]-markers[0][0],markers[1][1]-markers[0][1]);
   const dCanon=Math.hypot(L.srcQuad[1][0]-L.srcQuad[0][0],L.srcQuad[1][1]-L.srcQuad[0][1]);
@@ -1937,7 +1967,7 @@ function runOMR(img,numQ,manualQuad,choicesCount=DEFAULT_CHOICES){
   }
   const blankCount=Object.values(answers).filter(a=>a==='-').length;
   debug._imageW=w; debug._imageH=h;
-  return{ok:true,answers,uncertain,blankCount,markedCount:numQ-blankCount,choicesCount:choices.length,debug};
+  return{ok:true,answers,uncertain,blankCount,markedCount:numQ-blankCount,choicesCount:choices.length,sheetVersion:version,debug};
 }
 
 function chooseBestOMR(img,numQ,manualQuad,preferredChoices,key){
@@ -2364,7 +2394,7 @@ function _detectLive(video) {
         _updateCamStability(det.pts, gw, gh);
         statusEl.textContent = _camStable>=4 ? '✅ ตรงและนิ่งแล้ว — กำลังถ่ายอัตโนมัติ' : '✅ พบจุดมุมครบ — ถือให้นิ่งเพื่อถ่ายอัตโนมัติ';
         statusEl.className = 'found';
-        _drawLiveQuad(camCv, video, det.pts, gw, gh);
+        _drawLiveQuad(camCv, video, det.pts, gw, gh, gray);
         if (_camStable>=4) {
           _camSnapDone=true;
           setTimeout(()=>captureFrame(),260);
@@ -2387,7 +2417,7 @@ function _updateCamStability(pts,gw,gh){
   _camLastPts=pts.map(p=>[p[0],p[1]]);
 }
 
-function _drawLiveQuad(canvas, video, pts, gw, gh) {
+function _drawLiveQuad(canvas, video, pts, gw, gh, gray) {
   const vw = video.clientWidth, vh = video.clientHeight;
   const vAspect = video.videoWidth / video.videoHeight;
   const cAspect = vw / vh;
@@ -2410,9 +2440,9 @@ function _drawLiveQuad(canvas, video, pts, gw, gh) {
   try{
     const numQ=(G.gradeSubject&&G.gradeSubject.num_questions)||G.curNumQ||20;
     const choices=choiceCount(G.gradeSubject?.choices||DEFAULT_CHOICES);
-    const L=omrLayout(numQ,choices);
-    const Hm=solveHomography(L.srcQuad,pts);
+    const Hm=solveHomography(omrLayout(numQ,choices).srcQuad,pts);
     if(Hm){
+      const L=omrLayout(numQ,choices,detectSheetVersion(gray,gw,gh,Hm));
       const dPhoto=Math.hypot(pts[1][0]-pts[0][0],pts[1][1]-pts[0][1]);
       const dCanon=Math.hypot(L.srcQuad[1][0]-L.srcQuad[0][0],L.srcQuad[1][1]-L.srcQuad[0][1]);
       const rr=Math.max(2.8,L.R*(dPhoto/dCanon)*rw/gw*0.88);
